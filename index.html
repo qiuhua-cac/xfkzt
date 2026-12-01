@@ -701,8 +701,8 @@
     const sandbox = document.getElementById('sandboxIframe');
 
     document.addEventListener('DOMContentLoaded', () => {
-        // 刷新页面后默认回到 AT，不记忆上次选中的 Git
-        localStorage.setItem(REMOTE_KEY, 'at');
+        // 首次使用默认 AT；已经选过的平台（AT/Git）保留记忆，不强制回退
+        if (!localStorage.getItem(REMOTE_KEY)) localStorage.setItem(REMOTE_KEY, 'at');
         // 一次性迁移旧版单 key 仓库历史到 AT 平台，避免老数据丢失
         try {
             const old = localStorage.getItem('rescue_repo_history');
@@ -1837,6 +1837,7 @@
         };
     }
 
+    /* ==================== 语法检查（HTML 结构 + 真实执行双核）已停用，整段注释存档，需要时取消注释即可恢复 ====================
     function checkHTMLStructure(code) {
         let errors = [];
         try {
@@ -1893,24 +1894,27 @@
         };
         sandbox.srcdoc = code;
     }
+    ==================== 语法检查停用段结束 ==================== */
 
+    // ===== 语法检查已停用：预览只负责渲染，不做结构检测 / 运行检测，也不再阻断预览 =====
+    function runValidation() {
+        const code = editor.getValue();
+        const alertBar = document.getElementById('previewAlert');
+        const iframe = document.getElementById('previewIframe');
+        if (alertBar) { alertBar.classList.remove('active'); alertBar.textContent = ''; }
+        if (!code.trim()) { iframe.srcdoc = ''; updateStatusUI(true); return; }
+        iframe.srcdoc = code;
+        updateStatusUI(true);
+    }
+
+    // 语法检查已停用：状态栏只保留"预览已渲染"提示，不再展示检测通过/不通过
     function updateStatusUI(isOk, errMsg = '', errLine = '-') {
         const statusBar = document.getElementById('statusBar');
         const drawerBody = document.getElementById('errorDrawerBody');
-        if (isOk) {
-            statusBar.textContent = '✅ 静态结构与真实执行双核检测通过'; statusBar.className = 'status-bar ok';
-            currentErrors = []; drawerBody.innerHTML = ''; clearErrorHighlight(); toggleErrorDrawer(false); 
-        } else {
-            statusBar.textContent = `❌ 检测不通过！点击此处查看详情修改`; statusBar.className = 'status-bar error';
-            if (currentErrors.length === 0 || currentErrors[0].msg !== errMsg) {
-                currentErrors = [{ line: errLine, msg: errMsg }]; drawerBody.innerHTML = '';
-                const div = document.createElement('div'); div.className = 'error-item';
-                if (typeof errLine === 'number') { div.onclick = () => jumpToError(errLine); }
-                const s1 = document.createElement('span'); s1.className = 'error-line'; s1.textContent = errLine === '-' ? '异常' : `第 ${errLine} 行`;
-                const s2 = document.createElement('span'); s2.textContent = errMsg;
-                div.appendChild(s1); div.appendChild(s2); drawerBody.appendChild(div);
-            }
-        }
+        statusBar.textContent = '✅ 预览已渲染（语法检查已关闭）'; statusBar.className = 'status-bar ok';
+        currentErrors = [];
+        if (drawerBody) drawerBody.innerHTML = '';
+        clearErrorHighlight(); toggleErrorDrawer(false);
     }
 
     function jumpToError(targetLine) {
@@ -1982,7 +1986,8 @@
             const cfg = readFormFileConfig(which);
             if (!cfg.owner || !cfg.repo || !cfg.path || !cfg.token) return showToast('请填写完整配置', 'error');
             const code = editor.getValue(); if (!code || code.length < 10) return showToast('内容为空，无法提交', 'error');
-            if (currentErrors.length > 0) return showToast('检测有报错，无法提交', 'error');
+            // 语法检查已停用：不再因检测报错阻断提交
+            // if (currentErrors.length > 0) return showToast('检测有报错，无法提交', 'error');
 
             const btnId = which === 'git' ? 'pushGitBtn' : 'pushAtBtn';
             const btn = document.getElementById(btnId); btn.disabled = true; showToast('正在推送...', 'info');
@@ -2371,12 +2376,46 @@
             : `https://api.atomgit.com/api/v5/repos/${cfg.owner}/${cfg.repo}/contents/${BACKUP_FILE}`;
     }
 
+    // ====================== 配置记忆：AT / Git 各自独立保存 owner / repo / path ======================
+    // token 只在本页内存里记住手填值，不写 localStorage
+    const cfgTokenMemory = { at: null, git: null };
+
+    function platformCfgKey(which, field){
+        return 'rescue_cfg_' + (which === 'git' ? 'git' : 'at') + '_' + field;
+    }
+
+    function loadPlatformCfg(which){
+        which = which === 'git' ? 'git' : 'at';
+        const def = which === 'git'
+            ? { owner:GH_OWNER, repo:GH_REPO, path:GH_PATH, token:GH_TOKEN }
+            : { owner:AT_OWNER, repo:AT_REPO, path:AT_PATH, token:AT_TOKEN };
+        const read = (f) => { try { return localStorage.getItem(platformCfgKey(which, f)); } catch(e) { return null; } };
+        return {
+            remote: which,
+            owner: read('owner') || def.owner,
+            repo:  read('repo')  || def.repo,
+            path:  read('path')  || def.path,
+            token: def.token
+        };
+    }
+
+    function savePlatformCfg(which, data){
+        which = which === 'git' ? 'git' : 'at';
+        try {
+            if (data.owner) localStorage.setItem(platformCfgKey(which, 'owner'), data.owner);
+            if (data.repo)  localStorage.setItem(platformCfgKey(which, 'repo'),  data.repo);
+            if (data.path)  localStorage.setItem(platformCfgKey(which, 'path'),  data.path);
+        } catch(e) {}
+    }
+
+    // 切换标签/刷新时回填该平台自己记住的仓库，不再回退硬编码默认值
     function applyRemoteToForm(){
-        const cfg = getRemoteConfig(getActiveRemote());
+        const which = getActiveRemote();
+        const cfg = loadPlatformCfg(which);
         document.getElementById('ghOwner').value = cfg.owner;
         document.getElementById('ghRepo').value  = cfg.repo;
         document.getElementById('ghPath').value   = cfg.path;
-        document.getElementById('ghToken').value  = cfg.token;
+        document.getElementById('ghToken').value  = cfgTokenMemory[which] || cfg.token;
         document.querySelectorAll('#remoteSwitch .rs-btn').forEach(b=>{
             b.classList.toggle('active', b.dataset.remote === cfg.remote);
         });
@@ -2386,8 +2425,10 @@
     }
 
     function setActiveRemote(which){
+        const prev = getActiveRemote();
+        saveFormCfgTo(prev);              // 离开前先记住本平台填写的仓库
         localStorage.setItem(REMOTE_KEY, which === 'git' ? 'git' : 'at');
-        applyRemoteToForm();
+        applyRemoteToForm();              // 回填目标平台自己记住的仓库
     }
 
     // 按当前选中平台只显示对应提交/拉取按钮，另一平台的按钮隐藏
@@ -2398,10 +2439,16 @@
         setVis('pullGitBtn', !at);  setVis('pushGitBtn', !at);
     }
 
-    // 兼容旧调用：返回当前选中仓库配置
+    // 兼容旧调用：返回界面当前实际填写的仓库配置（数据库保护仓的"所属仓库"以此为准，不再写死 xfkzt）
     function getGitConfig(){
-        const c = getRemoteConfig(getActiveRemote());
-        return { owner:c.owner, repo:c.repo, path:c.path, token:c.token, remote:c.remote };
+        const which = getActiveRemote();
+        const def = loadPlatformCfg(which);
+        const formOwner = (document.getElementById('ghOwner').value || '').trim();
+        const formRepo  = (document.getElementById('ghRepo').value  || '').trim();
+        const formPath  = (document.getElementById('ghPath').value  || '').trim();
+        const formToken = (document.getElementById('ghToken').value || '').trim();
+        return { owner: formOwner || def.owner, repo: formRepo || def.repo,
+                 path: formPath || def.path, token: formToken || def.token, remote: which };
     }
 
     function repoHistoryKey(which){ return 'rescue_repo_history_' + (which === 'git' ? 'git' : 'at'); }
@@ -2414,12 +2461,27 @@
         localStorage.setItem(key, JSON.stringify(history));
     }
 
+    // 把界面当前填写的 owner / repo / path 落到指定平台（不传则落当前平台）
+    function saveFormCfgTo(which){
+        which = (which === 'git' || which === 'at') ? which : getActiveRemote();
+        const owner = (document.getElementById('ghOwner').value || '').trim();
+        const repo  = (document.getElementById('ghRepo').value  || '').trim();
+        const path  = (document.getElementById('ghPath').value  || '').trim();
+        const token = (document.getElementById('ghToken').value || '').trim();
+        savePlatformCfg(which, { owner, repo, path });
+        if (token) cfgTokenMemory[which] = token;
+    }
+
+    // 页面关闭 / 刷新前兜底落盘，保证下次打开还是上次这个仓库
+    window.addEventListener('beforeunload', () => { try { saveFormCfgTo(); } catch(e) {} });
+
     function saveToken(){
         const which = getActiveRemote();
         localStorage.setItem(REMOTE_KEY, which);
-        const cfg = getRemoteConfig(which);
+        saveFormCfgTo(which);
+        const cfg = getGitConfig();
         pushRepoHistory(which, `${cfg.owner}/${cfg.repo}`);
-        pushPathHistory(which, document.getElementById('ghPath').value.trim());
+        pushPathHistory(which, cfg.path);
         renderRepoHistory(); showToast('配置已保存','success');
     }
 
